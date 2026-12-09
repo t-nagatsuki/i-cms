@@ -44,12 +44,21 @@ class PageHandler(BaseHandler):
 				key = self.prm_req.get("page", "index")
 			for page in self.pages:
 				if key in page.page_handler:
+					# ログイン確認（check_login）の結果。未確認の間はNone。
+					# check_loginはトークンの延長とコミットを伴うため、メンテナンス中の判定と
+					# ログイン要否の判定で、1リクエストにつき1回だけ呼ぶ
+					login = None
 					if self.prm_cmn.get("maintenance", "0") == "1" and not page.maintenance_use:
-						if not page.check_login() or not self.prm_cmn.get("admin", False):
+						# メンテナンス中は、ログイン中の管理者だけが利用できる
+						# （prm_cmn["admin"]は、ログイン確認に成功した場合に設定される）
+						login = self.check_login()
+						if not login or not self.prm_cmn.get("admin", False):
 							self.render("common/maintenance.html", prm_cmn=self.prm_cmn, prm_req=self.prm_req)
 							return
 					if page.need_login:
-						if not self.check_login():
+						if login is None:
+							login = self.check_login()
+						if not login:
 							self.append_message("CE-0003", [key])
 							self.prm_req["page"] = page.back_page
 							self.proc_page(mode)
