@@ -46,4 +46,4 @@ class Page(BasePage):
 		# pageと同名のhtmlファイルを使用する為、処理毎に用意していない場合は共通のページ名を設定する
 		handler.prm_req["page"] = "index"
 		# ページ表示
-		super().view(handler)
+		super().view(handler, args)
