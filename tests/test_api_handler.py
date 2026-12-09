@@ -7,6 +7,7 @@ Tornadoのアプリケーション・DBへは接続せず、応答の書き込�
 トランザクション操作を記録する偽物で、呼び出し順を検証する。
 """
 
+import json
 import os
 import sys
 from types import SimpleNamespace
@@ -77,11 +78,40 @@ class FakeHandler(ApiHandler):
 		self.events.append("clear")
 		self.body = []
 
+class FakeLoginHandler(FakeHandler):
+	"""ログイン確認（check_login）を偽物に置き換え、呼び出し回数を記録するApiHandler"""
+
+	def __init__(self, db, account=None, maintenance="1"):
+		"""
+		Parameters
+		----------
+		account : dict or None
+			ログイン中のアカウント（tbl_accountの行）。Noneは未ログイン
+		maintenance : string
+			tbl_settingのmaintenance（"1"がメンテナンス中）
+		"""
+		super().__init__(db)
+		self.account = account
+		self.prm_cmn["maintenance"] = maintenance
+		self.login_calls = 0
+
+	def check_login(self):
+		# BaseHandler.check_loginと同じく、成功した場合だけprm_cmnへ設定する
+		self.login_calls += 1
+		if self.account is None:
+			return False
+		self.prm_cmn["admin"] = self.account["admin"]
+		self.prm_cmn["account_auth"] = []
+		return True
+
+	def append_access_hist(self):
+		self.events.append("access_hist")
+
 class FakeApi:
-	def __init__(self, error=None):
+	def __init__(self, error=None, maintenance_use=False, need_login=False):
 		self.error = error
-		self.maintenance_use = False
-		self.need_login = False
+		self.maintenance_use = maintenance_use
+		self.need_login = need_login
 		self.need_auth = ""
 
 	def respond(self, handler, args):
@@ -177,6 +207,95 @@ class TestProcAccess(TestCase):
 		self.assertIn("CE-9999", handler.body[0])
 		self.assertEqual(events, ["begin", "rollback", "clear", "finish"])
 
+class TestProcAccessMaintenance(TestCase):
+	"""メンテナンス中（tbl_settingのmaintenanceが"1"）の利用可否"""
+
+	ADMIN = {"admin": True}
+	USER = {"admin": False}
+
+	def access(self, account, maintenance="1", **api):
+		handler = FakeLoginHandler(FakeDB([]), account, maintenance)
+		handler.pages = [FakeApi(**api)]
+		handler.proc_access("get", [])
+		return handler
+
+	def assert_passed(self, handler):
+		self.assertEqual(handler.status, 200)
+		self.assertEqual(handler.body, ['{"result": "ok"}'])
+
+	def assert_maintenance(self, handler):
+		"""503 CE-0004だけを応答し、APIの処理・操作履歴の記録は行わない"""
+		self.assertEqual(handler.status, 503)
+		self.assertEqual(len(handler.body), 1)
+		self.assertEqual(json.loads(handler.body[0])["error"]["code"], "CE-0004")
+		self.assertEqual(handler.events, ["finish"])
+
+	def test_admin_passes(self):
+		"""正常系: ログイン中の管理者は、メンテナンス中も利用できる"""
+		for need_login in (False, True):
+			with self.subTest(need_login=need_login):
+				self.assert_passed(self.access(self.ADMIN, need_login=need_login))
+
+	def test_user_gets_503(self):
+		"""異常系: 一般利用者は、ログイン中でも503 CE-0004"""
+		for need_login in (False, True):
+			with self.subTest(need_login=need_login):
+				self.assert_maintenance(self.access(self.USER, need_login=need_login))
+
+	def test_not_login_gets_503(self):
+		"""異常系: 未ログインは503 CE-0004（ログインが必要なAPIでも、401より先に判定する）"""
+		for need_login in (False, True):
+			with self.subTest(need_login=need_login):
+				self.assert_maintenance(self.access(None, need_login=need_login))
+
+	def test_stale_admin_flag_without_login_gets_503(self):
+		"""異常系: prm_cmnにadminが残っていても、ログイン確認に失敗すれば503 CE-0004"""
+		handler = FakeLoginHandler(FakeDB([]), None)
+		handler.prm_cmn["admin"] = True
+		handler.pages = [FakeApi()]
+		handler.proc_access("get", [])
+		self.assert_maintenance(handler)
+
+	def test_maintenance_use_api_passes_anyone(self):
+		"""正常系: maintenance_use=TrueのApiは、メンテナンス中も誰でも利用できる"""
+		for account in (self.ADMIN, self.USER, None):
+			with self.subTest(account=account):
+				handler = self.access(account, maintenance_use=True)
+				self.assert_passed(handler)
+				# ログインが不要なApiでは、ログイン確認自体を行わない
+				self.assertEqual(handler.login_calls, 0)
+
+	def test_maintenance_use_api_still_needs_login(self):
+		"""異常系: maintenance_use=Trueでも、ログインが必要なApiの未ログインは401 CE-0002"""
+		handler = self.access(None, maintenance_use=True, need_login=True)
+		self.assertEqual(handler.status, 401)
+		self.assertEqual(json.loads(handler.body[0])["error"]["code"], "CE-0002")
+		self.assertEqual(handler.login_calls, 1)
+
+	def test_not_maintenance_passes_anyone(self):
+		"""正常系: メンテナンス中でなければ、ログインが不要なApiはログイン確認なしで利用できる"""
+		for maintenance in ("0", None):
+			with self.subTest(maintenance=maintenance):
+				handler = FakeLoginHandler(FakeDB([]), None, maintenance)
+				if maintenance is None:
+					# tbl_settingにmaintenanceが無い場合
+					del handler.prm_cmn["maintenance"]
+				handler.pages = [FakeApi()]
+				handler.proc_access("get", [])
+				self.assert_passed(handler)
+				self.assertEqual(handler.login_calls, 0)
+
+	def test_check_login_once_per_request(self):
+		"""正常系: メンテナンス中の判定とログイン要否の判定で、ログイン確認は1回だけ行う"""
+		handler = self.access(self.ADMIN, need_login=True)
+		self.assert_passed(handler)
+		self.assertEqual(handler.login_calls, 1)
+		self.assertEqual(handler.events, ["access_hist", "finish"])
+		# メンテナンス中でない場合も1回
+		handler = self.access(self.USER, maintenance="0", need_login=True)
+		self.assert_passed(handler)
+		self.assertEqual(handler.login_calls, 1)
+
 class TestTokenAccountId(TestCase):
 	"""トークンのアカウントIDの型（TinyDBは条件の型まで一致する必要がある）"""
 
@@ -255,3 +374,63 @@ class TestCheckLogin(TestCase):
 		self.ctrl.update("tbl_account", {"is_active": False}, {"id": 0})
 		self.assertFalse(self.handler.check_login())
 		self.assertTrue(self.handler.check_token_revoked(self.token))
+
+class TestProcAccessMaintenanceWithLogin(TestCase):
+	"""メンテナンス中の利用可否を、実際のログイン確認（check_login。TinyDB）を通して確認する"""
+
+	def setUp(self):
+		from tornado.options import define, options
+		from functions.define.base_define import BaseDefine
+		from functions.data.control_tinydb import ControlTinyDB
+		if "secrets_key" not in options:
+			define("secrets_key", default="12345678901234567890123456789012")
+		self.ctrl = ControlTinyDB(None)
+		for tbl in BaseDefine("define/tables/db_control.xml").dict.values():
+			self.ctrl.tables[tbl["id"]] = tbl
+		self.ctrl.insert("tbl_account", [
+			{"id": 0, "user_id": "admin", "name": "管理者", "admin": True, "is_active": True},
+			{"id": 1, "user_id": "user", "name": "一般利用者", "admin": False, "is_active": True},
+		])
+
+	def access(self, account_id):
+		"""account_idのアカウントのトークンで、ログインが必要なApiへアクセスする（Noneはトークン無し）"""
+		handler = FakeHandler(FakeDB([]))
+		handler.ctrl_db = {"db_control": self.ctrl}
+		handler.prm_cmn["maintenance"] = "1"
+		headers = {}
+		if account_id is not None:
+			token = handler.create_token(account_id)
+			handler.refresh_token(account_id, token)
+			headers["Authorization"] = "Bearer " + token
+		handler.request = SimpleNamespace(path="/api/test", headers=headers)
+		# トークンの延長の回数を記録する
+		handler.extend_calls = 0
+		extend_token = handler.extend_token
+		def count_extend_token(user_id, token):
+			handler.extend_calls += 1
+			return extend_token(user_id, token)
+		handler.extend_token = count_extend_token
+		handler.pages = [FakeApi(need_login=True)]
+		handler.proc_access("get", [])
+		return handler
+
+	def test_admin_passes(self):
+		"""正常系: 管理者のトークンは通り、トークンの延長は1回だけ行う"""
+		handler = self.access(0)
+		self.assertEqual(handler.status, 200)
+		self.assertEqual(handler.body, ['{"result": "ok"}'])
+		self.assertEqual(handler.extend_calls, 1)
+		self.assertEqual(len(self.ctrl.select("tbl_access_hist")), 1)
+
+	def test_user_gets_503(self):
+		"""異常系: 一般利用者のトークンは503 CE-0004（操作履歴は記録しない）"""
+		handler = self.access(1)
+		self.assertEqual(handler.status, 503)
+		self.assertEqual(json.loads(handler.body[0])["error"]["code"], "CE-0004")
+		self.assertEqual(len(self.ctrl.select("tbl_access_hist")), 0)
+
+	def test_not_login_gets_503(self):
+		"""異常系: トークン無しは503 CE-0004"""
+		handler = self.access(None)
+		self.assertEqual(handler.status, 503)
+		self.assertEqual(json.loads(handler.body[0])["error"]["code"], "CE-0004")

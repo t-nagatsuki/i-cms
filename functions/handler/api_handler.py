@@ -181,8 +181,15 @@ class ApiHandler(BaseHandler):
                 self.prm_req["page"] = operation[0]["return_operation"]
             key = self.request.path
             for page in self.pages:
+                # ログイン確認（check_login）の結果。未確認の間はNone。
+                # check_loginはトークンの延長とコミットを伴うため、メンテナンス中の判定と
+                # ログイン要否の判定で、1リクエストにつき1回だけ呼ぶ
+                login = None
                 if self.prm_cmn.get("maintenance", "0") == "1" and not page.maintenance_use:
-                    if not page.check_login() or not self.prm_cmn.get("admin", False):
+                    # メンテナンス中は、ログイン中の管理者だけが利用できる
+                    # （prm_cmn["admin"]は、ログイン確認に成功した場合に設定される）
+                    login = self.check_login()
+                    if not login or not self.prm_cmn.get("admin", False):
                         self.set_http_status(503)
                         self.view_json({
                             "error": {
@@ -192,7 +199,9 @@ class ApiHandler(BaseHandler):
                         })
                         return
                 if page.need_login:
-                    if not self.check_login():
+                    if login is None:
+                        login = self.check_login()
+                    if not login:
                         self.set_http_status(401)
                         self.view_json({
                             "error": {
