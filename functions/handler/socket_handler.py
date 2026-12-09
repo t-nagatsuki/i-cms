@@ -8,12 +8,15 @@ from tornado import websocket, escape, ioloop
 from tornado.log import app_log
 from collections import OrderedDict
 from functions.common.control_db import ControlDB
+from functions.auth.base_auth import BaseAuth
 
 class SocketHandler(websocket.WebSocketHandler):
-	def initialize(self, sockets, ctrl_define):
+	def initialize(self, sockets, ctrl_define, auth=None):
 		self.clients = [];
 		self.sockets = sockets
 		self.ctrl_define = ctrl_define
+		# 認証クラス（Socketクラスからは handler.auth.check_login(handler) のように呼び出す）
+		self.auth = auth if auth is not None else BaseAuth()
 		# DB制御
 		self.ctrl_db = ControlDB(self.ctrl_define)
 		# 汎用パラメータ

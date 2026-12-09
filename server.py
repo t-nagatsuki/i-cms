@@ -14,6 +14,7 @@ from tornado.options import options
 from functions.common import module_ui
 from functions.common.load_options import LoadOptions
 from functions.common.control_define import ControlDefine
+from functions.auth.base_auth import BaseAuth
 from functions.handler.redirect_handler import RedirectToHttpsHandler
 from functions.handler.page_handler import PageHandler
 from functions.handler.api_handler import ApiHandler
@@ -123,6 +124,38 @@ def initialize_sockets(path):
         result[socket.handler_url].append(socket)
     return result
 
+def initialize_auth(path):
+    """
+    認証クラスの読込処理
+
+    ユーザ定義Authクラス（BaseAuthを継承し、クラス名を「Auth」としたもの）があればそれを、
+    無ければBaseAuthを使う。認証クラスは1つだけ使うため、複数ある場合はエラーとする。
+
+    Parameters
+    ----------
+    path : string
+        読込を行うユーザ定義Authクラスの格納パス
+
+    Returns
+    -------
+    functions.auth.base_auth.BaseAuth
+        認証クラスのインスタンス
+    """
+    lst_auth = []
+    for file_path in sorted(glob(path, recursive=True)):
+        if os.path.basename(file_path) in ["__init__.py", "base_auth.py"]:
+            continue
+        print_message("Loading : {0}".format(file_path.replace("\\", "/")))
+        class_path = os.path.splitext(file_path)[0].replace(os.path.sep, '.').replace("/", ".")
+        print_message("Class Path : {0}".format(class_path))
+        lst_auth.append(import_module(class_path).Auth())
+    if len(lst_auth) == 0:
+        return BaseAuth()
+    if len(lst_auth) > 1:
+        print_message("Error : Duplicate Auth class")
+        sys.exit(1)
+    return lst_auth[0]
+
 def make_app(base_path=None):
     """
     Tornado Applicationの構築処理
@@ -156,6 +189,7 @@ def make_app(base_path=None):
     pages = initialize_pages("functions/page/**/*.py")
     api = initialize_api("functions/api/**/*.py")
     sockets = initialize_sockets("functions/socket/**/*.py")
+    auth = initialize_auth("functions/auth/**/*.py")
     if len(pages.keys() & api.keys() & sockets.keys() & {"xsrf-token"}) > 0:
         print_message("Error : Duplicate URL")
         sys.exit(1)
@@ -165,14 +199,14 @@ def make_app(base_path=None):
     urls = [(r"/xsrf-token", XsrfTokenHandler, {})]
     for url in pages.keys():
         print_message("Starting PageHandler : {0}".format(url))
-        urls.append((r"{0}".format(url), PageHandler, { "pages": pages[url], "ctrl_define": ctrl_define }))
+        urls.append((r"{0}".format(url), PageHandler, { "pages": pages[url], "ctrl_define": ctrl_define, "auth": auth }))
     # Tornadoは登録順に照合し最初に一致したルートを使うため、パラメータを持たないルートから先行登録
     for url in sorted(api.keys(), key=lambda url: "(" in url):
         print_message("Starting ApiHandler : {0}".format(url))
-        urls.append((r"{0}".format(url), ApiHandler, { "api": api[url], "ctrl_define": ctrl_define }))
+        urls.append((r"{0}".format(url), ApiHandler, { "api": api[url], "ctrl_define": ctrl_define, "auth": auth }))
     for url in sockets.keys():
         print_message("Starting SocketHandler : {0}".format(url))
-        urls.append((r"{0}".format(url), SocketHandler, { "sockets": sockets[url], "ctrl_define": ctrl_define }))
+        urls.append((r"{0}".format(url), SocketHandler, { "sockets": sockets[url], "ctrl_define": ctrl_define, "auth": auth }))
 
     # アプリケーション設定
     return web.Application(
