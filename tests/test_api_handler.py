@@ -403,23 +403,23 @@ class TestProcAccessMaintenanceWithLogin(TestCase):
 			handler.refresh_token(account_id, token)
 			headers["Authorization"] = "Bearer " + token
 		handler.request = SimpleNamespace(path="/api/test", headers=headers)
-		# トークンの延長の回数を記録する
-		handler.extend_calls = 0
-		extend_token = handler.extend_token
-		def count_extend_token(user_id, token):
-			handler.extend_calls += 1
-			return extend_token(user_id, token)
-		handler.extend_token = count_extend_token
+		# ログイン確認（トークンの延長とコミットを伴う）の回数を記録する
+		handler.login_calls = 0
+		check_login = handler.check_login
+		def count_check_login():
+			handler.login_calls += 1
+			return check_login()
+		handler.check_login = count_check_login
 		handler.pages = [FakeApi(need_login=True)]
 		handler.proc_access("get", [])
 		return handler
 
 	def test_admin_passes(self):
-		"""正常系: 管理者のトークンは通り、トークンの延長は1回だけ行う"""
+		"""正常系: 管理者のトークンは通り、ログイン確認は1回だけ行う"""
 		handler = self.access(0)
 		self.assertEqual(handler.status, 200)
 		self.assertEqual(handler.body, ['{"result": "ok"}'])
-		self.assertEqual(handler.extend_calls, 1)
+		self.assertEqual(handler.login_calls, 1)
 		self.assertEqual(len(self.ctrl.select("tbl_access_hist")), 1)
 
 	def test_user_gets_503(self):
