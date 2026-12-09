@@ -8,9 +8,9 @@ from tornado.log import app_log
 from tornado import web
 
 class PageHandler(BaseHandler):
-	def initialize(self, pages, ctrl_define):
+	def initialize(self, pages, ctrl_define, auth=None):
 		try:
-			super().initialize(pages, ctrl_define)
+			super().initialize(pages, ctrl_define, auth)
 			# ログイン状態管理
 			self.prm_cmn["account_id"] = self.get_cookie_value("account_id")
 			self.prm_cmn["account_password"] = self.get_cookie_value("account_password")
@@ -55,7 +55,7 @@ class PageHandler(BaseHandler):
 							self.proc_page(mode)
 							return
 						self.append_access_hist()
-					if page.need_auth != "" and not page.need_auth in self.prm_cmn["account_auth"]:
+					if not self.check_auth(page.need_auth):
 						self.append_message("CE-0005", [key])
 						self.prm_req["page"] = page.back_page_auth
 						self.proc_page(mode)

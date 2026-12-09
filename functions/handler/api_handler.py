@@ -12,9 +12,9 @@ class ApiHandler(BaseHandler):
     # 例外の内容はサーバー側のログにのみ残し、レスポンスへは含めない。
     INTERNAL_ERROR_DETAIL = "管理者にお問い合わせください。"
 
-    def initialize(self, api, ctrl_define):
+    def initialize(self, api, ctrl_define, auth=None):
         try:
-            super().initialize(api, ctrl_define)
+            super().initialize(api, ctrl_define, auth)
             # ログイン状態管理
             self.prm_cmn["account_id"] = self.get_cookie_value("account_id")
             self.prm_cmn["login_token"] = self.get_cookie_value("login_token")
@@ -202,7 +202,7 @@ class ApiHandler(BaseHandler):
                         })
                         return
                     self.append_access_hist()
-                if page.need_auth != "" and not page.need_auth in self.prm_cmn["account_auth"]:
+                if not self.check_auth(page.need_auth):
                     self.set_http_status(401)
                     self.view_json({
                         "error": {

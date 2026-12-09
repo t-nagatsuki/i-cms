@@ -25,7 +25,7 @@ XMLなどの外部定義ファイルを用いて動的にページや機能を�
 ## ディレクトリ構成
 - `db`: データベース関連ファイル
 - `define`: XML等の定義ファイル格納
-- `functions`: アプリケーションロジック（ハンドラー、ページ、ソケット定義等）
+- `functions`: アプリケーションロジック（ハンドラー、ページ、ソケット定義、認証クラス等）
 - `setup`: 初期設定・セットアップ用スクリプト
 - `ssl`: SSL証明書関連
 - `static`: 静的ファイル（CSS, JS, 画像, フォント等）
@@ -67,6 +67,45 @@ Linux/Mac環境の場合:
 
 変更する前に、SQLite・MySQLでは `{テーブル名}_bak_{日時}` テーブル、TinyDBでは `{DBファイル}.bak_{日時}` ファイルへバックアップを取ります。
 移行結果を確認したら、不要になったバックアップは削除してください（XOR暗号のパスワードが残っているため）。
+
+## 認証のカスタマイズ
+ログイン確認・トークン（JWT）・MFA・LDAP・アカウント/権限の取得といった認証の処理は、ハンドラ（`functions/handler`）ではなく認証クラス `functions/auth/base_auth.py` の `BaseAuth` にまとめています。
+案件に応じて処理を変える場合は、`BaseAuth` やハンドラを書き換えず、`functions/auth` 配下に `BaseAuth` を継承した `Auth` クラスを置いてください。サーバー起動時に読み込まれ、`BaseAuth` の代わりに使われます（置かない場合は `BaseAuth` のまま動作します）。
+
+```python
+# functions/auth/auth.py
+from functions.auth.base_auth import BaseAuth
+
+class Auth(BaseAuth):
+    # 無操作タイムアウトを2時間にする
+    TOKEN_IDLE_TIMEOUT_MINUTES = 120
+
+    def extract_token(self, handler):
+        # トークンをX-Tokenヘッダで受け取る
+        return handler.request.headers.get("X-Token") or None
+
+    def check_auth(self, handler, need_auth):
+        # 管理者はすべての権限を持つものとして扱う
+        return handler.prm_cmn.get("admin", False) or super().check_auth(handler, need_auth)
+```
+
+- `functions/auth` 配下のファイル（`base_auth.py` を除く）はすべて `Auth` クラスとして読み込みます。`Auth` クラスは1つだけ置いてください（複数あると起動時にエラーになります）
+- インスタンスは起動時に1つだけ生成し、全リクエストで共有します。リクエストごとの状態はインスタンス変数に持たず、`handler.prm_cmn` 等に持たせてください
+- 各メソッドは第1引数にリクエスト処理クラス（`handler`）を受け取ります。DBは `handler.ctrl_db`、リクエストは `handler.request` から参照します
+- Page・Apiクラスからは、これまでどおり `handler.check_login()`・`handler.create_token(...)` のようにハンドラ経由で呼び出せます（ハンドラが認証クラスへ委譲します）。Socketクラスからは `handler.auth.check_login(handler)` のように呼び出します
+
+主なオーバーライド対象:
+
+| 処理 | メソッド |
+| --- | --- |
+| ログイン確認の全体 | `check_login` |
+| ログイン確認で使うアカウントの取得・`prm_cmn` への設定 | `get_login_account`・`set_login_data` |
+| 権限（`need_auth`）の確認 | `check_auth` |
+| トークンの生成・受け取り・検証 | `create_token`・`extract_token`・`verify_token` |
+| トークンの保存・延長・無効化・有効期限 | `refresh_token`・`extend_token`・`invalidate_token`・`check_token_revoked`・`get_token_expires_at` |
+| ID/パスワードの照合、権限・設定の取得 | `get_account`・`get_account_auth`・`get_account_settings` |
+| MFA（TOTP） | `create_secret`・`create_secret_uri`・`create_qrcode`・`verify_secret` |
+| LDAP認証 | `check_ldap` |
 
 ## 使用例(サンプル)
 https://doll-trpg.net/
